@@ -1,0 +1,4 @@
+Event,Definition
+Outage,Day with >=1 logger interval at V < 10% of nominal (63.5 V)
+Voltage Violation,Day with sag intervals (Vmin < -10% band) above feeder 90th pct
+PF Collapse,Day with PF<0.85 intervals above feeder 90th pct

@@ -1,0 +1,66 @@
+# =============================================================
+#  Raw datasets  (large inputs — keep OUT of the repo)
+#  See README "Dataset setup" for where to place these locally.
+# =============================================================
+Power Logger Data/
+Only Complaint/
+
+# All archive/zip downloads of the datasets
+*.zip
+*.7z
+*.tar
+*.tar.gz
+*.rar
+
+# =============================================================
+#  Generated intermediate datasets (reproducible via build_base.py)
+# =============================================================
+output/base/
+
+# Pipeline caches (matplotlib font cache, numba JIT cache)
+output/.mplcache/
+output/.numba_cache/
+output/.ipynb_checkpoints/
+
+# If you prefer NOT to commit rendered outputs, also uncomment:
+# output/figures/
+# output/tables/
+
+# =============================================================
+#  Python
+# =============================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+ENV/
+.python-version
+.ipynb_checkpoints/
+
+# =============================================================
+#  Jupyter / data scratch
+# =============================================================
+*.ckpt
+.cache/
+
+# =============================================================
+#  OS / editor junk
+# =============================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

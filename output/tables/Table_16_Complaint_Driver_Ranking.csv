@@ -1,0 +1,7 @@
+Driver,Abs_Correlation
+SAIFI,1.0
+SAIDI_min,0.999
+Composite_Indicator_Percent,0.991
+THDv_mean,0.274
+Voltage_Compliance_pct,0.168
+PF_mean,0.098

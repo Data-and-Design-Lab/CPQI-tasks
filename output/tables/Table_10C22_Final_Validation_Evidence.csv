@@ -1,0 +1,5 @@
+Evidence,Value,Interpretation
+CPQI vs Complaint Rate correlation,-0.991,Negative => lower CPQI feeders draw more complaints
+Worst CPQI feeder,Joydebpur-7 F5,Highest-priority technical feeder
+Highest complaint feeder,Mawna F5,Highest customer impact
+Benchmark (C3) feeders,"Gacha-1 F4, Gacha-1 F3, Baraiderchala F2",Use as best-practice

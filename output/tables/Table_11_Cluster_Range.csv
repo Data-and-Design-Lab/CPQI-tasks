@@ -1,0 +1,3 @@
+Cluster_with,Composite_Indicator_Percent_min,Composite_Indicator_Percent_max,UAvg_mean_min,UAvg_mean_max,PF_mean_min,PF_mean_max,SAIFI_min,SAIFI_max,SAIDI_min_min,SAIDI_min_max,Complaint_Rate_per_Month_min,Complaint_Rate_per_Month_max
+0,50.22,55.89,62.65,63.7,0.88,0.95,1209.1,2464.15,111270.62,224184.02,120.43,259.89
+1,39.46,40.81,62.97,63.43,0.92,0.92,4938.66,5048.01,453151.52,464133.59,527.93,549.39

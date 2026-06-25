@@ -1,0 +1,10 @@
+Feature,Importance
+SAIFI_m,0.5267
+SAIDI_m,0.4567
+PF_mean,0.0113
+CPQI_mean,0.0014
+UAvg_mean,0.0011
+THDv_mean,0.0009
+Sag_events,0.0008
+Voltage_Compliance_pct,0.0007
+Outage_events,0.0005

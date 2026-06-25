@@ -1,0 +1,4 @@
+Event,N_events,Before,During,After
+Outage,850,7.6,7.554,7.56
+Voltage Violation,411,9.545,9.647,9.507
+PF Collapse,240,6.993,7.108,6.849

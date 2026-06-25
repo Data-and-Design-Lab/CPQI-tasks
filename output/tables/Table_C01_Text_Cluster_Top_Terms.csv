@@ -1,0 +1,9 @@
+TextCluster,Size,Dominant_Fault_Category,Top_Terms
+0,13168,Unplanned Interruption,"ইন, পর কর, কর কর, breaker, breaker trip, ইন পর, হয ইন, failure breaker, কর, হয, পর, trip"
+1,3494,Power Quality Event,"voltage, line voltage, ইন রপ, এল ইন, রপ পর, রবর এল, issue long, রবর, long, long line, line, এল"
+2,9584,Power Quality Interruption,"voltage, রণ কম, কম কর, অত রণ, voltage drop, drop, হয voltage, voltage issue, কম, অত, issue voltage, issue"
+3,7063,Unplanned Outage,"হয শন, failure feeder, শন কর, feeder trip, feeder, শন, ওয হয, কর ওয, রণ সরবর, ওয, power failure, power"
+4,3816,Planned Outage,"ষণ, রক ষণ, ষণ ষণ, maintenance, রক, ষণ সরবর, ষণ জন, জন সময, জন, হয maintenance, maintenance scheduled, হয রক"
+5,7650,Power Quality Interruption,"transformer, হয transformer, সফরম, transformer fault, fault transformer, fault, তন কর, পর, হয, তর, তর কর, সফরম অত"
+6,4380,Unplanned Interruption,"fault, কর সরবর, lightning, weather fault, lightning fault, ধন, ধন কর, রপ রণ, হয weather, fault lightning, বজ, রণ কর"
+7,3654,Power Quality Event,"voltage, পর, ষণ সমন, voltage fluctuation, পর যব, রণ ওঠ, ওঠ কর, ওঠ, কর পর, যব ষণ, fluctuation, যব"
