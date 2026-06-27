@@ -12,7 +12,8 @@ complaint-level **embedding + NLP** study.
 The pipeline reproduces **every figure and table** in
 [`docs/Cross-Section and Cluster Analysis (Sakib).pdf`](docs/Cross-Section%20and%20Cluster%20Analysis%20%28Sakib%29.pdf)
 using the CPQI methodology defined in
-[`docs/V3_Final PL Composite Indicator.ipynb`](docs/V3_Final%20PL%20Composite%20Indicator.ipynb).
+[`docs/V3_Final_Composite_Indicator.ipynb`](docs/V3_Final_Composite_Indicator.ipynb)
+(latest; supersedes the earlier `V3_Final PL Composite Indicator.ipynb` in the same folder).
 
 > **Output:** 84 figures (`output/figures/`) and 44 tables (`output/tables/`).
 
@@ -40,7 +41,9 @@ using the CPQI methodology defined in
 ├── .gitignore
 ├── docs/
 │   ├── Cross-Section and Cluster Analysis (Sakib).pdf   # the figure/table spec
-│   └── V3_Final PL Composite Indicator.ipynb            # original CPQI methodology
+│   ├── V3_Final_Composite_Indicator.ipynb               # latest CPQI methodology (sir)
+│   ├── v3_final_composite_indicator.py                  # Colab export of the above
+│   └── V3_Final PL Composite Indicator.ipynb            # earlier CPQI reference
 ├── src/
 │   ├── config.py             # paths, feeder/PBS registry, engineering limits
 │   ├── composite_engine.py   # CPQI engine: 4 pillars + row-level CPQI
@@ -151,19 +154,27 @@ python src/s7_complaint_nlp.py  # complaint embeddings & NLP only
 
 ## Method — CPQI
 
-Feeder Composite Indicator = mean of four equally-weighted (25%) pillars:
+**Two composite weighting schemes** (V3_Final Composite Indicator):
+
+| Scheme | Reliability | Availability | Stability | Customer Exp. | Column in `feeder_features.csv` |
+|---|---|---|---|---|---|
+| Equal Weight | 0.25 | 0.25 | 0.25 | 0.25 | `Composite_Indicator_Percent` |
+| Stability Dominant | 0.10 | 0.10 | **0.70** | 0.10 | `Composite_Indicator_Percent_Stability_Dominant` |
+
+Four pillars (complaint + logger sources):
 
 | Pillar | Source | Basis |
 |---|---|---|
-| **Reliability** | complaints | SAIFI, SAIDI, CAIDI, MAIFI, λ, consumer/load/severity impacts (IEEE/BERC thresholds) |
-| **Availability** | complaints | A, MTTR, MTRS, MTBF, Ao, CAI, LAI, ENS |
-| **Customer Experience** | complaints | CIFI, CIDI, SRT, DDI, CRE, OSI, TFER, SSII |
+| **Reliability** | complaints | SAIFI, SAIDI, CAIDI, MAIFI, λ, consumer/load/severity — normalised against **per-feeder benchmarks** |
+| **Availability** | complaints | Ao, MTTR, MTBF, CAI, LAI, ENS, downtime — per-feeder `MIN_AVAILABILITY`, `MAX_DOWNTIME_HR`, etc. |
+| **Customer Experience** | complaints | CIFI, CIDI, SRT, DDI, CRE, OSI, CIM, LIM — per-feeder thresholds |
 | **Stability** | power logger | voltage, current, frequency, power-factor, load & energy sub-composites |
 
 Row-level (time-series) CPQI = `0.75 · mean(Reliability, Availability, CE) + 0.25 · Stability`.
 
-All pillar formulae, normalization thresholds and weights are ported verbatim
-from the notebook into `src/composite_engine.py`.
+Per-feeder engineering benchmarks live in `config.FEEDER_BENCHMARKS`. Complaint
+feeder names (e.g. `Anwar Ispat F3`) map to benchmark keys (e.g. `Gacha-1 F3`)
+via `benchmark_key` in `config.FEEDERS`. Implementation: `src/composite_engine.py`.
 
 **Feeders & zones** (`src/config.py`)
 

@@ -164,9 +164,20 @@ def main():
     daily_panel.to_csv(os.path.join(C.BASE_DIR, "daily_panel.csv"), index=False)
 
     # ---- master feeder feature table ----
-    feat = (pillars.merge(stab_df, on="Feeder Name", how="left"))
-    feat["Composite_Indicator_Percent"] = feat[["Reliability_Percent", "Availability_Percent",
-                                                "Customer_Experience_Percent", "Stability_Percent"]].mean(axis=1)
+    feat = pillars.merge(stab_df, on="Feeder Name", how="left")
+
+    pillar_cols = ["Reliability_Percent", "Availability_Percent",
+                     "Customer_Experience_Percent", "Stability_Percent"]
+    for col in pillar_cols:
+        feat[col] = pd.to_numeric(feat[col], errors="coerce").clip(0, 100)
+
+    feat["Composite_Indicator_Percent"] = feat.apply(
+        lambda r: E.composite_percent(r, C.COMPOSITE_WEIGHTS_EQUAL), axis=1)
+    feat["Composite_Indicator_Percent_Stability_Dominant"] = feat.apply(
+        lambda r: E.composite_percent(r, C.COMPOSITE_WEIGHTS_STABILITY_DOMINANT), axis=1)
+    feat["Composite_Indicator_Class"] = feat["Composite_Indicator_Percent"].apply(E.classify_composite)
+    feat["Composite_Indicator_Class_Stability_Dominant"] = (
+        feat["Composite_Indicator_Percent_Stability_Dominant"].apply(E.classify_composite))
 
     # PQ means + complaint stats per feeder from monthly panel
     pq = monthly_panel.groupby("Feeder Name").agg(
@@ -193,7 +204,9 @@ def main():
     print("\nFEEDER FEATURE TABLE")
     print(feat[["short", "Reliability_Percent", "Availability_Percent",
                 "Customer_Experience_Percent", "Stability_Percent",
-                "Composite_Indicator_Percent", "Complaint_Rate_per_Month"]].round(2).to_string(index=False))
+                "Composite_Indicator_Percent",
+                "Composite_Indicator_Percent_Stability_Dominant",
+                "Complaint_Rate_per_Month"]].round(2).to_string(index=False))
     print("\nBase datasets written to", C.BASE_DIR)
 
 

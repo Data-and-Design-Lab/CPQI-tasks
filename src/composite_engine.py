@@ -1,23 +1,18 @@
 """
 Composite Power Quality Indicator (CPQI) engine.
 
-Ports the methodology from "V3_Final PL Composite Indicator.ipynb":
+Methodology from V3_Final Composite Indicator (sir's latest notebook):
 
-  Feeder Composite Indicator = 0.25*Reliability + 0.25*Availability
-                             + 0.25*Customer_Experience + 0.25*Stability
+  Feeder Composite Indicator (Equal Weight) = 0.25*Reliability + 0.25*Availability
+                                            + 0.25*Customer_Experience + 0.25*Stability
+
+  Feeder Composite Indicator (Stability Dominant) = 0.10*R + 0.10*A + 0.70*S + 0.10*CE
 
   Row-level CPQI (time series) = 0.75*mean(Reliability, Availability, CE)
                                + 0.25*Row_Stability
 
-Pillars:
-  - Reliability         (complaint data; IEEE/BERC threshold based)
-  - Availability        (complaint data)
-  - Customer Experience (complaint data)
-  - Stability           (power-logger 5-min data)
-
-The pillar formulae, thresholds and weights are reproduced verbatim from the
-notebook; only the file I/O and feeder<->logger matching were re-architected to
-run locally over the six feeder folders + two complaint workbooks.
+Per-feeder engineering benchmarks (SAIFI, TOTAL_CUSTOMERS, MIN_AVAILABILITY, …)
+live in config.FEEDER_BENCHMARKS and are resolved via config.get_benchmark().
 """
 
 import os
@@ -29,6 +24,8 @@ import numpy as np
 import pandas as pd
 
 warnings.filterwarnings("ignore")
+
+import config as C
 
 # ==================================================================
 # FILE READER
@@ -130,6 +127,48 @@ def threshold_benefit_norm(x, threshold):
     return clamp_value(x / threshold)
 
 
+def cost_norm_value(value, threshold):
+    """Scalar cost normalisation (V3 notebook behaviour)."""
+    if pd.isna(value) or pd.isna(threshold) or threshold == 0:
+        return 1.0
+    return float(clamp_0_1(1 - value / threshold))
+
+
+def benefit_norm_value(value, threshold):
+    """Scalar benefit normalisation (V3 notebook behaviour)."""
+    if pd.isna(value) or pd.isna(threshold) or threshold == 0:
+        return 0.0
+    return float(clamp_0_1(value / threshold))
+
+
+def weighted_score(data, weights):
+    """Column-wise weighted score; renormalises over available columns."""
+    available = [c for c in weights if c in data.columns and data[c].notna().sum() > 0]
+    if not available:
+        return pd.Series(np.nan, index=data.index)
+    total_w = sum(weights[c] for c in available)
+    score = pd.Series(0.0, index=data.index)
+    for c in available:
+        score += data[c].fillna(0) * weights[c] / total_w
+    return score.clip(0, 1)
+
+
+def composite_percent(row, weights):
+    """Feeder-level composite indicator (0–100) from pillar percents."""
+    return weighted_average(row, weights)  # pillars already 0–100
+
+
+def classify_composite(score):
+    if pd.isna(score):
+        return "Insufficient Data"
+    for t, lbl in [(90, "Excellent Composite Performance"), (80, "Good Composite Performance"),
+                   (70, "Acceptable Composite Performance"), (60, "Marginal Composite Performance"),
+                   (50, "Poor Composite Performance")]:
+        if score >= t:
+            return lbl
+    return "Critical Composite Performance"
+
+
 # ==================================================================
 # COMPLAINT PREPROCESSING
 # ==================================================================
@@ -211,12 +250,8 @@ def load_complaints(complaint_files):
 
 
 # ==================================================================
-# PILLAR 1 : RELIABILITY
+# PILLAR 1 : RELIABILITY  (per-feeder benchmarks)
 # ==================================================================
-
-RELIABILITY_THRESHOLDS = {"SAIFI": 10.0, "SAIDI": 600.0, "CAIDI": 120.0, "MAIFI": 5.0,
-                          "LAMBDA": 1.0, "LAMBDA_E": 1.0, "P_E": 1.0,
-                          "CONSUMER": 100.0, "LOAD": 100.0, "SEVERITY": 100.0, "FAULT": 100.0}
 
 RELIABILITY_WEIGHTS = {"N_SAIDI": 0.20, "N_SAIFI": 0.18, "N_CAIDI": 0.10, "N_MAIFI": 0.07,
                        "N_lambda": 0.08, "N_lambda_e": 0.07, "N_p_e": 0.05,
@@ -225,6 +260,7 @@ RELIABILITY_WEIGHTS = {"N_SAIDI": 0.20, "N_SAIFI": 0.18, "N_CAIDI": 0.10, "N_MAI
 DUR_COL = "Interruption Duration (min)"
 CONS_COL = "Affected Consumers"
 LOAD_COL = "Load Affected (kW)"
+REASON_COL = "Reason of Interruption"
 
 
 def classify_reliability(s):
@@ -245,6 +281,7 @@ def calculate_reliability(data, group_cols=("Feeder Name",)):
         if not isinstance(keys, tuple):
             keys = (keys,)
         group = group.copy()
+        feeder_name = keys[0]
 
         if "complaint_dt" in group.columns and group["complaint_dt"].notna().any():
             obs_days = max((group["complaint_dt"].max() - group["complaint_dt"].min()).days + 1, 1)
@@ -252,64 +289,78 @@ def calculate_reliability(data, group_cols=("Feeder Name",)):
             obs_days = 365
         T_min = obs_days * 24 * 60
 
+        total_customers = C.get_benchmark(feeder_name, "TOTAL_CUSTOMERS")
+        peak_load_kw = C.get_benchmark(feeder_name, "PEAK_LOAD_KW")
         total_failures = len(group)
         total_duration = group[DUR_COL].sum()
-        max_cons = group[CONS_COL].max() or 1
-        max_load = group[LOAD_COL].max() or 1
 
         group["Interruption Type"] = np.where(group[DUR_COL] < 5, "Momentary", "Sustained")
-        mom = group[group["Interruption Type"] == "Momentary"]
-        sus = group[group["Interruption Type"] == "Sustained"]
-        mom_ci = mom[CONS_COL].sum()
-        sus_ci = sus[CONS_COL].sum()
-        sus_cd = (sus[DUR_COL] * sus[CONS_COL]).sum()
+        sustained = group[group["Interruption Type"] == "Sustained"]
+        momentary = group[group["Interruption Type"] == "Momentary"]
+
+        SAIFI = sustained[CONS_COL].sum() / total_customers if total_customers > 0 else 0
+        SAIDI = ((sustained[DUR_COL] * sustained[CONS_COL]).sum() / total_customers
+                 if total_customers > 0 else 0)
+        CAIDI = SAIDI / SAIFI if SAIFI > 0 else 0
+        MAIFI = momentary[CONS_COL].sum() / total_customers if total_customers > 0 else 0
 
         lambda_failure = total_failures / obs_days
-        lambda_equipment = group.get("Equipment ID", pd.Series(index=group.index)).count() / obs_days
-        MAIFI = mom_ci / max_cons
-        SAIFI = sus_ci / max_cons
-        SAIDI = sus_cd / max_cons
-        CAIDI = SAIDI / SAIFI if SAIFI > 0 else 0
+        eq_col = group.get("Equipment ID", pd.Series(index=group.index))
+        lambda_equipment = eq_col.count() / obs_days
 
-        # "Reason Category" is absent in the data -> dominant cause = Unknown (matches notebook)
-        p_e = 1.0
+        if REASON_COL in group.columns and total_failures > 0:
+            dom = group[REASON_COL].mode()
+            dominant_cause = dom.iloc[0] if len(dom) > 0 else "Unknown"
+            p_e = (group[REASON_COL] == dominant_cause).sum() / total_failures
+        else:
+            dominant_cause = "Unknown"
+            p_e = 0.0
 
-        avail_rel = np.clip((1 - total_duration / T_min) * 100, 0, 100)
-        consumer_score = np.clip((1 - (group[DUR_COL] * group[CONS_COL]).sum()
-                                  / (T_min * max_cons)) * 100, 0, 100)
-        load_score = np.clip((1 - (group[DUR_COL] * group[LOAD_COL]).sum()
-                              / (T_min * max_load)) * 100, 0, 100)
+        consumer_score = np.clip(
+            (1 - (group[DUR_COL] * group[CONS_COL]).sum() / (T_min * total_customers)) * 100,
+            0, 100) if total_customers > 0 else 0
+        load_score = np.clip(
+            (1 - (group[DUR_COL] * group[LOAD_COL]).sum() / (T_min * peak_load_kw)) * 100,
+            0, 100) if peak_load_kw > 0 else 0
         sev_max = group["Severity Score"].max() or 1
-        severity_score = np.clip((1 - (group[DUR_COL] * group["Severity Score"]).sum()
-                                  / (T_min * sev_max)) * 100, 0, 100)
+        severity_score = np.clip(
+            (1 - (group[DUR_COL] * group["Severity Score"]).sum() / (T_min * sev_max)) * 100,
+            0, 100)
         flt_max = group["Fault Criticality"].max() or 1
-        fault_score = np.clip((1 - (group[DUR_COL] * group["Fault Criticality"]).sum()
-                               / (T_min * flt_max)) * 100, 0, 100)
+        fault_score = np.clip(
+            (1 - (group[DUR_COL] * group["Fault Criticality"]).sum() / (T_min * flt_max)) * 100,
+            0, 100)
 
         results.append({**dict(zip(group_cols, keys)),
                         "Observation Days": obs_days, "Total Failures": total_failures,
                         "Total Outage Duration (min)": total_duration,
+                        "Benchmark_Customers": total_customers,
+                        "Benchmark_Peak_Load_kW": peak_load_kw,
+                        "Benchmark_SAIFI": C.get_benchmark(feeder_name, "SAIFI"),
+                        "Benchmark_SAIDI_min": C.get_benchmark(feeder_name, "SAIDI"),
+                        "Benchmark_CAIDI_min": C.get_benchmark(feeder_name, "CAIDI"),
+                        "Benchmark_MAIFI": C.get_benchmark(feeder_name, "MAIFI"),
+                        "Dominant Cause": dominant_cause,
                         "lambda": lambda_failure, "lambda_e": lambda_equipment, "p_e": p_e,
                         "MAIFI": MAIFI, "SAIFI": SAIFI, "SAIDI_min": SAIDI,
                         "SAIDI_hr": SAIDI / 60, "CAIDI_min": CAIDI, "CAIDI_hr": CAIDI / 60,
-                        "Availability Reliability (%)": avail_rel,
                         "Consumer Weighted Reliability (%)": consumer_score,
                         "Load Weighted Reliability (%)": load_score,
                         "Severity Weighted Reliability (%)": severity_score,
                         "Fault Criticality Reliability (%)": fault_score})
 
     r = pd.DataFrame(results)
-    r["N_lambda"] = cost_normalize(r["lambda"], RELIABILITY_THRESHOLDS["LAMBDA"])
-    r["N_lambda_e"] = cost_normalize(r["lambda_e"], RELIABILITY_THRESHOLDS["LAMBDA_E"])
-    r["N_p_e"] = cost_normalize(r["p_e"], RELIABILITY_THRESHOLDS["P_E"])
-    r["N_MAIFI"] = cost_normalize(r["MAIFI"], RELIABILITY_THRESHOLDS["MAIFI"])
-    r["N_SAIFI"] = cost_normalize(r["SAIFI"], RELIABILITY_THRESHOLDS["SAIFI"])
-    r["N_SAIDI"] = cost_normalize(r["SAIDI_min"], RELIABILITY_THRESHOLDS["SAIDI"])
-    r["N_CAIDI"] = cost_normalize(r["CAIDI_min"], RELIABILITY_THRESHOLDS["CAIDI"])
-    r["N_Consumer"] = benefit_normalize(r["Consumer Weighted Reliability (%)"], RELIABILITY_THRESHOLDS["CONSUMER"])
-    r["N_Load"] = benefit_normalize(r["Load Weighted Reliability (%)"], RELIABILITY_THRESHOLDS["LOAD"])
-    r["N_Severity"] = benefit_normalize(r["Severity Weighted Reliability (%)"], RELIABILITY_THRESHOLDS["SEVERITY"])
-    r["N_Fault"] = benefit_normalize(r["Fault Criticality Reliability (%)"], RELIABILITY_THRESHOLDS["FAULT"])
+    r["N_SAIFI"] = r.apply(lambda row: cost_norm_value(row["SAIFI"], row["Benchmark_SAIFI"]), axis=1)
+    r["N_SAIDI"] = r.apply(lambda row: cost_norm_value(row["SAIDI_min"], row["Benchmark_SAIDI_min"]), axis=1)
+    r["N_CAIDI"] = r.apply(lambda row: cost_norm_value(row["CAIDI_min"], row["Benchmark_CAIDI_min"]), axis=1)
+    r["N_MAIFI"] = r.apply(lambda row: cost_norm_value(row["MAIFI"], row["Benchmark_MAIFI"]), axis=1)
+    r["N_lambda"] = r["lambda"].apply(lambda x: cost_norm_value(x, 1))
+    r["N_lambda_e"] = r["lambda_e"].apply(lambda x: cost_norm_value(x, 1))
+    r["N_p_e"] = r["p_e"].apply(lambda x: cost_norm_value(x, 1))
+    r["N_Consumer"] = r["Consumer Weighted Reliability (%)"].apply(lambda x: benefit_norm_value(x, 100))
+    r["N_Load"] = r["Load Weighted Reliability (%)"].apply(lambda x: benefit_norm_value(x, 100))
+    r["N_Severity"] = r["Severity Weighted Reliability (%)"].apply(lambda x: benefit_norm_value(x, 100))
+    r["N_Fault"] = r["Fault Criticality Reliability (%)"].apply(lambda x: benefit_norm_value(x, 100))
     r["Reliability_Index"] = sum(r[c] * w for c, w in RELIABILITY_WEIGHTS.items())
     r["Reliability_Percent"] = r["Reliability_Index"] * 100
     r["Reliability_Class"] = r["Reliability_Percent"].apply(classify_reliability)
@@ -317,23 +368,21 @@ def calculate_reliability(data, group_cols=("Feeder Name",)):
 
 
 # ==================================================================
-# PILLAR 2 : AVAILABILITY
+# PILLAR 2 : AVAILABILITY  (per-feeder benchmarks)
 # ==================================================================
 
-NT = 5000      # total customers
-LT = 5000      # total system load (kW)
-T_YEAR = 8760  # hours / year
+T_YEAR = 8760
 
-AVAILABILITY_THRESHOLDS = {"D_MAX": 8760, "MTTR_MAX": 24, "MTRS_MAX": 24, "MTBF_MAX": 8760,
-                           "Ao_MAX": 1.0, "CAI_MAX": 1.0, "LAI_MAX": 1.0, "ENS_MAX": LT * T_YEAR}
-
-AVAILABILITY_WEIGHTS = {"N_A": 0.15, "N_U": 0.10, "N_D": 0.10, "N_MTTR": 0.10, "N_MTRS": 0.10,
-                        "N_MTBF": 0.10, "N_Ao": 0.10, "N_CAI": 0.10, "N_LAI": 0.10, "N_ENS": 0.05}
+AVAILABILITY_WEIGHTS = {"N_A": 0.15, "N_U": 0.10, "N_Downtime": 0.15, "N_MTTR": 0.12,
+                        "N_MTBF": 0.10, "N_Ao": 0.13, "N_CAI": 0.10, "N_LAI": 0.10, "N_ENS": 0.05}
 
 
 def availability_metrics(group):
     group = group.copy()
-    N = len(group)
+    feeder_name = group["Feeder Name"].iloc[0]
+    NT = C.get_benchmark(feeder_name, "TOTAL_CUSTOMERS")
+    LT = C.get_benchmark(feeder_name, "PEAK_LOAD_KW")
+
     valid = group.dropna(subset=["shutdown_dt", "restart_dt"])
     if len(valid) > 0:
         T_obs = (valid["restart_dt"].max() - valid["shutdown_dt"].min()).total_seconds() / 3600
@@ -342,25 +391,24 @@ def availability_metrics(group):
     if pd.isna(T_obs) or T_obs <= 0:
         T_obs = T_YEAR
 
+    N = len(group)
     D = group["Duration_hr"].sum(skipna=True)
     U = max(T_obs - D, 0)
-    MTTR = safe_divide(group["Duration_hr"].sum(skipna=True), N)
-    MTRS = safe_divide(group["restore_hr"].sum(skipna=True), N)
-    MTBF = safe_divide(U, N)
+    MTTR = D / N if N > 0 else np.nan
+    MTBF = U / N if N > 0 else np.nan
     Ao = MTBF / (MTBF + MTTR) if pd.notna(MTBF) and pd.notna(MTTR) and (MTBF + MTTR) > 0 else np.nan
 
-    cust_outage = (group["Duration_hr"].fillna(0) * group["Affected Consumers"].fillna(0)).sum()
-    cust_demand = NT * T_obs
-    CAI = 1 - cust_outage / cust_demand if cust_demand > 0 else np.nan
-    ENS = (group["Load Affected (kW)"].fillna(0) * group["Duration_hr"].fillna(0)).sum()
-    E_total = LT * T_obs
-    LAI = 1 - ENS / E_total if E_total > 0 else np.nan
+    cust_outage = (group["Duration_hr"].fillna(0) * group[CONS_COL].fillna(0)).sum()
+    CAI = 1 - cust_outage / (NT * T_obs) if NT * T_obs > 0 else np.nan
+    ENS = (group[LOAD_COL].fillna(0) * group["Duration_hr"].fillna(0)).sum()
+    LAI = 1 - ENS / (LT * T_obs) if LT * T_obs > 0 else np.nan
     A = 1 - D / T_obs if T_obs > 0 else np.nan
 
-    return pd.Series({"Number of Failures": N, "Observation Time T (hr)": T_obs,
+    return pd.Series({"Feeder Name": feeder_name,
+                      "Number of Failures": N, "Observation Time T (hr)": T_obs,
                       "Total Outage Duration D (hr)": D, "Uptime U (hr)": U,
                       "Availability A = 1-D/T": A, "ASAI": safe_divide(U, T_obs),
-                      "MTTR (hr)": MTTR, "MTRS (hr)": MTRS, "MTBF (hr)": MTBF,
+                      "MTTR (hr)": MTTR, "MTBF (hr)": MTBF,
                       "Operational Availability Ao": Ao, "CAI": CAI, "ENS (kWh)": ENS, "LAI": LAI})
 
 
@@ -375,47 +423,48 @@ def classify_availability(x):
 
 
 def apply_availability_normalization(res):
-    res["N_A"] = res.apply(lambda r: threshold_cost_norm(r["Total Outage Duration D (hr)"], r["Observation Time T (hr)"]), axis=1)
-    res["N_U"] = res.apply(lambda r: threshold_benefit_norm(r["Uptime U (hr)"], r["Observation Time T (hr)"]), axis=1)
-    res["N_D"] = res["Total Outage Duration D (hr)"].apply(lambda x: threshold_cost_norm(x, AVAILABILITY_THRESHOLDS["D_MAX"]))
-    res["N_MTTR"] = res["MTTR (hr)"].apply(lambda x: threshold_cost_norm(x, AVAILABILITY_THRESHOLDS["MTTR_MAX"]))
-    res["N_MTRS"] = res["MTRS (hr)"].apply(lambda x: threshold_cost_norm(x, AVAILABILITY_THRESHOLDS["MTRS_MAX"]))
-    res["N_MTBF"] = res["MTBF (hr)"].apply(lambda x: threshold_benefit_norm(x, AVAILABILITY_THRESHOLDS["MTBF_MAX"]))
-    res["N_Ao"] = res["Operational Availability Ao"].apply(lambda x: threshold_benefit_norm(x, AVAILABILITY_THRESHOLDS["Ao_MAX"]))
-    res["N_CAI"] = res["CAI"].apply(lambda x: threshold_benefit_norm(x, AVAILABILITY_THRESHOLDS["CAI_MAX"]))
-    res["N_LAI"] = res["LAI"].apply(lambda x: threshold_benefit_norm(x, AVAILABILITY_THRESHOLDS["LAI_MAX"]))
-    res["N_ENS"] = res["ENS (kWh)"].apply(lambda x: threshold_cost_norm(x, AVAILABILITY_THRESHOLDS["ENS_MAX"]))
-    res["Composite_Availability_Index"] = res.apply(lambda row: weighted_average(row, AVAILABILITY_WEIGHTS), axis=1)
+    res = res.copy()
+
+    def _n_a(row):
+        min_a = C.get_benchmark(row["Feeder Name"], "MIN_AVAILABILITY")
+        ao = row["Operational Availability Ao"]
+        if pd.isna(ao) or (1 - min_a) == 0:
+            return np.nan
+        return float(clamp_0_1((ao - min_a) / (1 - min_a)))
+
+    res["N_A"] = res.apply(_n_a, axis=1)
+    res["N_U"] = res.apply(
+        lambda r: clamp_0_1(r["Uptime U (hr)"] / r["Observation Time T (hr)"])
+        if r["Observation Time T (hr)"] > 0 else np.nan, axis=1)
+    res["N_Downtime"] = res.apply(
+        lambda r: cost_norm_value(r["Total Outage Duration D (hr)"],
+                                  C.get_benchmark(r["Feeder Name"], "MAX_DOWNTIME_HR")), axis=1)
+    res["N_MTTR"] = res.apply(
+        lambda r: cost_norm_value(r["MTTR (hr)"], C.get_benchmark(r["Feeder Name"], "MTTR_HR")), axis=1)
+    res["N_MTBF"] = res.apply(
+        lambda r: benefit_norm_value(r["MTBF (hr)"], C.get_benchmark(r["Feeder Name"], "MTBF_HR")), axis=1)
+    res["N_Ao"] = res["Operational Availability Ao"].apply(lambda x: benefit_norm_value(x, 1))
+    res["N_CAI"] = res["CAI"].apply(lambda x: clamp_0_1(x) if pd.notna(x) else np.nan)
+    res["N_LAI"] = res["LAI"].apply(lambda x: clamp_0_1(x) if pd.notna(x) else np.nan)
+    res["N_ENS"] = res.apply(
+        lambda r: cost_norm_value(r["ENS (kWh)"], C.get_benchmark(r["Feeder Name"], "ENS_KWH")), axis=1)
+    res["Composite_Availability_Index"] = weighted_score(res, AVAILABILITY_WEIGHTS)
     res["Availability_Percent"] = res["Composite_Availability_Index"] * 100
     res["Availability_Class"] = res["Availability_Percent"].apply(classify_availability)
     return res
 
 
 def calculate_availability(df):
-    res = df.groupby("Feeder Name").apply(availability_metrics).reset_index()
+    res = df.groupby("Feeder Name", group_keys=False).apply(availability_metrics).reset_index(drop=True)
     return apply_availability_normalization(res)
 
 
 # ==================================================================
-# PILLAR 3 : CUSTOMER EXPERIENCE
+# PILLAR 3 : CUSTOMER EXPERIENCE  (per-feeder benchmarks)
 # ==================================================================
 
-CE_THRESHOLDS = {"SAIFI_CIFI": 10, "SAIDI_CIDI": 600, "CAIDI": 120, "SRT": 120, "DDI": 30,
-                 "CIM": 1000, "LIM": 1000, "CRE": 1.0, "OSI": 500000, "TFER": 0.10, "SSII": 1.0}
-
 CE_WEIGHTS = {"N_SAIFI_CIFI": 0.15, "N_SAIDI_CIDI": 0.15, "N_CAIDI": 0.10, "N_SRT": 0.10,
-              "N_DDI": 0.07, "N_CIM": 0.10, "N_LIM": 0.08, "N_CRE": 0.10, "N_OSI": 0.07,
-              "N_TFER": 0.04, "N_SSII": 0.04}
-
-
-def _ce_cost(series, thr):
-    s = pd.to_numeric(series, errors="coerce").fillna(0)
-    return pd.Series(1.0, index=s.index) if thr == 0 else (1 - s / thr).clip(0, 1)
-
-
-def _ce_benefit(series, thr):
-    s = pd.to_numeric(series, errors="coerce").fillna(0)
-    return pd.Series(1.0, index=s.index) if thr == 0 else (s / thr).clip(0, 1)
+              "N_DDI": 0.08, "N_CIM": 0.10, "N_LIM": 0.08, "N_CRE": 0.14, "N_OSI": 0.10}
 
 
 def classify_customer_experience(s):
@@ -430,56 +479,63 @@ def classify_customer_experience(s):
 
 def customer_experience_metrics(g):
     g = g.copy()
-    total = len(g)
-    complaint_count = g["Complaint ID"].nunique(dropna=True) if "Complaint ID" in g.columns else total
-    ticket_count = g["Ticket Number"].nunique(dropna=True) if "Ticket Number" in g.columns else total
-    t_start, t_end = g["complaint_dt"].min(), g["restart_dt"].max()
-    Tobs = (t_end - t_start).total_seconds() / 3600 if pd.notna(t_start) and pd.notna(t_end) and t_end > t_start else np.nan
+    feeder_name = g["Feeder Name"].iloc[0]
+    total_events = len(g)
+    complaint_count = g["Complaint ID"].nunique(dropna=True) if "Complaint ID" in g.columns else total_events
 
-    aff = g["Affected Consumers"].sum()
-    load = g["Load Affected (kW)"].sum()
+    aff = g[CONS_COL].sum()
+    load = g[LOAD_COL].sum()
     SAIFI_CIFI = aff / complaint_count if complaint_count > 0 else np.nan
-    SAIDI_CIDI = (g["Interruption Duration (min)"] * g["Affected Consumers"]).sum() / aff if aff > 0 else np.nan
-    CAIDI = SAIDI_CIDI / SAIFI_CIFI if pd.notna(SAIDI_CIDI) and pd.notna(SAIFI_CIFI) and SAIFI_CIFI > 0 else np.nan
-    SRT = g["Interruption Duration (min)"].mean()
+    SAIDI_CIDI = ((g["Duration_min"] * g[CONS_COL]).sum() / aff) if aff > 0 else np.nan
+    CAIDI = SAIDI_CIDI / SAIFI_CIFI if pd.notna(SAIFI_CIFI) and SAIFI_CIFI > 0 else np.nan
+    SRT = g["Duration_min"].mean()
     DDI = g["Detection_Delay_min"].mean()
-    CIM = aff / total if total > 0 else np.nan
-    LIM = load / total if total > 0 else np.nan
-    resolved = g["Status"].astype(str).str.lower().isin(["closed", "resolved", "completed", "done", "solved"]).mean()
-    mean_resolve = g["Resolve Duration"].mean()
-    CRE = resolved / (1 + mean_resolve / 60) if pd.notna(resolved) and pd.notna(mean_resolve) else np.nan
-    OSI = (g["Severity_Score"] * g["Interruption Duration (min)"] * g["Affected Consumers"] * g["Load Affected (kW)"]).sum() / total if total > 0 else np.nan
-    TFER = g["Technical_Failure_Flag"].sum() / Tobs if pd.notna(Tobs) and Tobs > 0 else np.nan
-    areas = g["Affected Area"].replace("nan", np.nan).replace("Unknown", np.nan).dropna().nunique() if "Affected Area" in g.columns else 0
-    SSII = areas / complaint_count if complaint_count > 0 else np.nan
+    CIM = aff / total_events if total_events > 0 else np.nan
+    LIM = load / total_events if total_events > 0 else np.nan
 
-    return pd.Series({"Complaint_Count": complaint_count, "Ticket_Count": ticket_count,
-                      "Observation_Time_hr": Tobs, "SAIFI_CIFI": SAIFI_CIFI, "SAIDI_CIDI_min": SAIDI_CIDI,
-                      "CAIDI_min": CAIDI, "SRT_min": SRT, "DDI_min": DDI, "CIM": CIM, "LIM_kW": LIM,
-                      "CRE": CRE, "OSI": OSI, "TFER": TFER, "SSII": SSII,
+    resolved = g["Status"].astype(str).str.lower().isin(
+        ["closed", "resolved", "completed", "done", "solved"]).mean()
+    mean_resolve = g["Resolve Duration"].mean() if "Resolve Duration" in g.columns else SRT
+    CRE = resolved / (1 + mean_resolve / 60) if pd.notna(resolved) and pd.notna(mean_resolve) else np.nan
+    OSI = ((g["Severity_Score"] * g["Duration_min"] * g[CONS_COL] * g[LOAD_COL]).sum()
+           / total_events if total_events > 0 else np.nan)
+
+    return pd.Series({"Feeder Name": feeder_name,
+                      "Complaint_Count": complaint_count,
+                      "SAIFI_CIFI": SAIFI_CIFI, "SAIDI_CIDI_min": SAIDI_CIDI,
+                      "CAIDI_min": CAIDI, "SRT_min": SRT, "DDI_min": DDI,
+                      "CIM": CIM, "LIM_kW": LIM, "CRE": CRE, "OSI": OSI,
                       "Total_Affected_Consumers": aff, "Total_Load_Affected_kW": load})
 
 
 def apply_customer_experience_normalization(res):
-    res["N_SAIFI_CIFI"] = _ce_cost(res["SAIFI_CIFI"], CE_THRESHOLDS["SAIFI_CIFI"])
-    res["N_SAIDI_CIDI"] = _ce_cost(res["SAIDI_CIDI_min"], CE_THRESHOLDS["SAIDI_CIDI"])
-    res["N_CAIDI"] = _ce_cost(res["CAIDI_min"], CE_THRESHOLDS["CAIDI"])
-    res["N_SRT"] = _ce_cost(res["SRT_min"], CE_THRESHOLDS["SRT"])
-    res["N_DDI"] = _ce_cost(res["DDI_min"], CE_THRESHOLDS["DDI"])
-    res["N_CIM"] = _ce_cost(res["CIM"], CE_THRESHOLDS["CIM"])
-    res["N_LIM"] = _ce_cost(res["LIM_kW"], CE_THRESHOLDS["LIM"])
-    res["N_OSI"] = _ce_cost(res["OSI"], CE_THRESHOLDS["OSI"])
-    res["N_TFER"] = _ce_cost(res["TFER"], CE_THRESHOLDS["TFER"])
-    res["N_SSII"] = _ce_cost(res["SSII"], CE_THRESHOLDS["SSII"])
-    res["N_CRE"] = _ce_benefit(res["CRE"], CE_THRESHOLDS["CRE"])
-    res["Customer_Experience_Index"] = sum(res[c] * w for c, w in CE_WEIGHTS.items())
+    res = res.copy()
+    res["N_SAIFI_CIFI"] = res.apply(
+        lambda r: cost_norm_value(r["SAIFI_CIFI"], C.get_benchmark(r["Feeder Name"], "SAIFI")), axis=1)
+    res["N_SAIDI_CIDI"] = res.apply(
+        lambda r: cost_norm_value(r["SAIDI_CIDI_min"], C.get_benchmark(r["Feeder Name"], "SAIDI")), axis=1)
+    res["N_CAIDI"] = res.apply(
+        lambda r: cost_norm_value(r["CAIDI_min"], C.get_benchmark(r["Feeder Name"], "CAIDI")), axis=1)
+    res["N_SRT"] = res.apply(
+        lambda r: cost_norm_value(r["SRT_min"], C.get_benchmark(r["Feeder Name"], "SRT_MIN")), axis=1)
+    res["N_DDI"] = res.apply(
+        lambda r: cost_norm_value(r["DDI_min"], C.get_benchmark(r["Feeder Name"], "DDI_MIN")), axis=1)
+    res["N_CIM"] = res.apply(
+        lambda r: cost_norm_value(r["CIM"], C.get_benchmark(r["Feeder Name"], "CIM")), axis=1)
+    res["N_LIM"] = res.apply(
+        lambda r: cost_norm_value(r["LIM_kW"], C.get_benchmark(r["Feeder Name"], "LIM_KW")), axis=1)
+    res["N_CRE"] = res["CRE"].apply(lambda x: benefit_norm_value(x, 1))
+    res["N_OSI"] = res.apply(
+        lambda r: cost_norm_value(r["OSI"], C.get_benchmark(r["Feeder Name"], "OSI")), axis=1)
+    res["Customer_Experience_Index"] = weighted_score(res, CE_WEIGHTS)
     res["Customer_Experience_Percent"] = res["Customer_Experience_Index"] * 100
     res["Customer_Experience_Class"] = res["Customer_Experience_Percent"].apply(classify_customer_experience)
     return res
 
 
 def calculate_customer_experience(df):
-    res = df.groupby("Feeder Name", dropna=False).apply(customer_experience_metrics).reset_index()
+    res = df.groupby("Feeder Name", dropna=False, group_keys=False).apply(
+        customer_experience_metrics).reset_index(drop=True)
     return apply_customer_experience_normalization(res)
 
 

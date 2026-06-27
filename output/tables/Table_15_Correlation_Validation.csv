@@ -1,7 +1,7 @@
 Metric,Corr_with_ComplaintRate
-Composite_Indicator_Percent,-0.991
+Composite_Indicator_Percent,-0.988
 Voltage_Compliance_pct,0.168
-SAIFI,1.0
-SAIDI_min,0.999
+SAIFI,0.989
+SAIDI_min,0.99
 PF_mean,0.098
 THDv_mean,-0.274
