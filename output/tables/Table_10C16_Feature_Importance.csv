@@ -1,8 +1,8 @@
 Feature,Importance
-SAIFI_m,0.5267
-SAIDI_m,0.4567
-PF_mean,0.0113
-CPQI_mean,0.0014
+SAIFI_m,0.5268
+SAIDI_m,0.4546
+PF_mean,0.0104
+CPQI_mean,0.0041
 UAvg_mean,0.0011
 THDv_mean,0.0009
 Sag_events,0.0008

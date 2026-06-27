@@ -1,5 +1,5 @@
 Feature,Slope,Correlation_r,R2,p_value
-CPQI_mean,-29.621,-0.7949,0.6318,0.0
+CPQI_mean,-62.5426,-0.7916,0.6266,0.0
 UAvg_mean,-175.0702,-0.4002,0.1602,0.0
 Voltage_Compliance_pct,1.5983,0.0091,0.0001,0.9066
 SAIFI_m,2.9832,0.9956,0.9912,0.0

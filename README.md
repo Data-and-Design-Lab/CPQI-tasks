@@ -11,11 +11,12 @@ complaint-level **embedding + NLP** study.
 
 The pipeline reproduces **every figure and table** in
 [`docs/Cross-Section and Cluster Analysis (Sakib).pdf`](docs/Cross-Section%20and%20Cluster%20Analysis%20%28Sakib%29.pdf)
-using the CPQI methodology defined in
+using the CPQI methodology from
 [`docs/V3_Final_Composite_Indicator.ipynb`](docs/V3_Final_Composite_Indicator.ipynb)
-(latest; supersedes the earlier `V3_Final PL Composite Indicator.ipynb` in the same folder).
+(latest; supersedes `docs/V3_Final PL Composite Indicator.ipynb`).
 
-> **Output:** 84 figures (`output/figures/`) and 44 tables (`output/tables/`).
+> **Output:** 84 figures + 44 tables in `output/`. Verified end-to-end with
+> `python src/run_all.py --rebuild` (~6 min on a typical laptop).
 
 ---
 
@@ -24,7 +25,7 @@ using the CPQI methodology defined in
 | | |
 |---|---|
 | ![](output/figures/Fig_01_CPQI_TimeSeries.png) | ![](output/figures/Fig_10C5_PCA_Scatter.png) |
-| **Fig 01** – Monthly CPQI time-series per feeder | **Fig 10C5** – PCA cluster scatter of feeders |
+| **Fig 01** – Daily CPQI time-series with event markers | **Fig 10C5** – PCA cluster scatter of feeders |
 | ![](output/figures/Fig_C01_tSNE_structured_FaultCategory.png) | ![](output/figures/Fig_C07_Text_Template_Map.png) |
 | **Fig C1** – t-SNE of all complaints by fault category | **Fig C7** – Complaint-text template map (NLP) |
 | ![](output/figures/Fig_C21_Feeder_Category_Heatmap.png) | ![](output/figures/Fig_20_Decision_Matrix.png) |
@@ -45,8 +46,8 @@ using the CPQI methodology defined in
 │   ├── v3_final_composite_indicator.py                  # Colab export of the above
 │   └── V3_Final PL Composite Indicator.ipynb            # earlier CPQI reference
 ├── src/
-│   ├── config.py             # paths, feeder/PBS registry, engineering limits
-│   ├── composite_engine.py   # CPQI engine: 4 pillars + row-level CPQI
+│   ├── config.py             # paths, FEEDER_BENCHMARKS, feeder/PBS registry
+│   ├── composite_engine.py   # V3 CPQI engine: 4 pillars + row-level CPQI
 │   ├── build_base.py         # builds cached datasets in output/base/
 │   ├── common.py             # plotting style, IO helpers, Bangla font, loaders
 │   ├── s1_cluster.py         # Cluster analysis            (Fig 10C1–15,  Tbl 10C1–10)
@@ -128,27 +129,40 @@ scikit-learn, scipy, openpyxl, statsmodels.
 ## How to run
 
 ```bash
-# Build the cached datasets (once, ~3 min) and render all 84 figures + 44 tables
-python src/run_all.py
+# First run (or after data / engine changes): rebuild base + all figures/tables
+python src/run_all.py --rebuild          # ~6 min total (~4 min base build)
 
-# Force-rebuild the cached intermediate datasets first
-python src/run_all.py --rebuild
+# Subsequent runs (base cache already in output/base/)
+python src/run_all.py                    # ~2 min (figures/tables only)
 ```
 
 Run a single section on its own (after `output/base/` exists):
 
 ```bash
-python src/s1_cluster.py        # cluster analysis only
-python src/s7_complaint_nlp.py  # complaint embeddings & NLP only
+python src/build_base.py                 # rebuild cached datasets only
+python src/s1_cluster.py                 # cluster analysis only
+python src/s7_complaint_nlp.py           # complaint embeddings & NLP only
 # ... s2_loadvolt, s3_complaint, s4_event, s5_hotspot, s6_cross
 ```
 
 **Pipeline stages**
 
-1. `build_base.py` reads the raw logger files (~1.5 M rows) and complaint
-   workbooks, computes all four CPQI pillars, and caches per-feeder features,
-   monthly panels and daily panels in `output/base/`.
-2. `s1`–`s7` consume those cached datasets and write PNGs/CSVs.
+1. `build_base.py` reads raw logger files (~1.5 M rows) and complaint workbooks,
+   computes all four V3 CPQI pillars, and caches datasets in `output/base/`.
+2. `s1`–`s7` consume those cached datasets and write PNGs/CSVs to `output/`.
+
+**Base datasets** (`output/base/` — git-ignored, rebuilt by `build_base.py`):
+
+| File | Rows | Contents |
+|---|---|---|
+| `complaints_clean.csv` | ~52,800 | Enriched complaint rows |
+| `reliability.csv` | 6 | Per-feeder reliability pillar + benchmarks |
+| `availability.csv` | 6 | Per-feeder availability pillar |
+| `customer_experience.csv` | 6 | Per-feeder CE pillar |
+| `feeder_features.csv` | 6 | Master table: 4 pillars + **both** composite scores |
+| `monthly_panel.csv` | ~167 | Feeder × month PQ + CPQI + complaints |
+| `daily_panel.csv` | ~5,075 | Feeder × day panel for event study |
+| `feeder_clusters.csv` | 6 | K-means cluster assignment |
 
 ---
 
@@ -160,6 +174,10 @@ python src/s7_complaint_nlp.py  # complaint embeddings & NLP only
 |---|---|---|---|---|---|
 | Equal Weight | 0.25 | 0.25 | 0.25 | 0.25 | `Composite_Indicator_Percent` |
 | Stability Dominant | 0.10 | 0.10 | **0.70** | 0.10 | `Composite_Indicator_Percent_Stability_Dominant` |
+
+> **Figures use Equal Weight CPQI** (`Composite_Indicator_Percent`) throughout.
+> The Stability-Dominant score is computed and stored in `feeder_features.csv` for
+> comparison but does not yet have a dedicated ranking figure.
 
 Four pillars (complaint + logger sources):
 
@@ -173,22 +191,52 @@ Four pillars (complaint + logger sources):
 Row-level (time-series) CPQI = `0.75 · mean(Reliability, Availability, CE) + 0.25 · Stability`.
 
 Per-feeder engineering benchmarks live in `config.FEEDER_BENCHMARKS`. Complaint
-feeder names (e.g. `Anwar Ispat F3`) map to benchmark keys (e.g. `Gacha-1 F3`)
-via `benchmark_key` in `config.FEEDERS`. Implementation: `src/composite_engine.py`.
+feeder names map to benchmark keys via `benchmark_key` in `config.FEEDERS`
+(resolved by `config.get_benchmark()`). Implementation: `src/composite_engine.py`.
 
-**Feeders & zones** (`src/config.py`)
+**What changed from the earlier notebook → V3 (implemented)**
 
-| Complaint name | Short | PBS zone |
+| Area | Old pipeline | V3 (current) |
 |---|---|---|
-| Sreepur-1 Mawna F5 | Mawna F5 | Sreepur PBS |
-| Sreepur-7 Chalkpara F1 | Chalkpara F1 | Sreepur PBS |
-| Sreepur-8 Baraiderchala F2 | Baraiderchala F2 | Sreepur PBS |
-| Joydebpur-7 F5 | Joydebpur-7 F5 | Gazipur PBS-1 |
-| Anwar Ispat F3 | Gacha-1 F3 | Gazipur PBS-1 |
-| Anwar Ispat F4 | Gacha-1 F4 | Gazipur PBS-1 |
+| Thresholds | Global fixed values (SAIFI=10, NT=5000, …) | Per-feeder `FEEDER_BENCHMARKS` |
+| SAIFI / SAIDI | ÷ max affected consumers | ÷ `TOTAL_CUSTOMERS` benchmark |
+| Availability | `N_D`, includes `N_MTRS` | `N_Downtime`, no MTRS; `N_A` uses `MIN_AVAILABILITY` |
+| Customer Experience | Global thresholds; includes TFER/SSII | Per-feeder thresholds; TFER/SSII removed |
+| Dominant cause | Hardcoded `p_e = 1` | Computed from `Reason of Interruption` |
+| Composite score | Equal weight only | Equal + Stability-Dominant columns |
+
+**Feeders, benchmarks & zones** (`src/config.py`)
+
+| Complaint name | Short | Benchmark key | PBS zone |
+|---|---|---|---|
+| Sreepur-1 Mawna F5 | Mawna F5 | Sreepur-1 F5 | Sreepur PBS |
+| Sreepur-7 Chalkpara F1 | Chalkpara F1 | Sreepur-7 F3 | Sreepur PBS |
+| Sreepur-8 Baraiderchala F2 | Baraiderchala F2 | Sreepur-8 F2 | Sreepur PBS |
+| Joydebpur-7 F5 | Joydebpur-7 F5 | Joydebpur-7 F5 | Gazipur PBS-1 |
+| Anwar Ispat F3 | Gacha-1 F3 | Gacha-1 F3 | Gazipur PBS-1 |
+| Anwar Ispat F4 | Gacha-1 F4 | Gacha-1 F4 | Gazipur PBS-1 |
 
 The PDF's *"Mawna vs Kudda"* comparison is implemented as **Mawna F5** vs the
 **Gazipur PBS-1** group (Joydebpur-7, Gacha-1 F3, Gacha-1 F4).
+
+### Latest CPQI results (Equal Weight)
+
+| Rank | Feeder | Reliability | Availability | CE | Stability | CPQI (Equal) | CPQI (Stab-Dom) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Gacha-1 F4 | 34.6 | 43.7 | 46.0 | 73.1 | **49.4** | 63.6 |
+| 2 | Baraiderchala F2 | 33.8 | 38.3 | 47.2 | 72.9 | 48.0 | 63.0 |
+| 3 | Gacha-1 F3 | 32.5 | 37.7 | 44.7 | 76.6 | 47.9 | 65.1 |
+| 4 | Chalkpara F1 | 32.7 | 35.9 | 47.0 | 75.7 | 47.8 | 64.5 |
+| 5 | Mawna F5 | 26.2 | 21.2 | 47.0 | 74.2 | 42.2 | 61.4 |
+| 6 | Joydebpur-7 F5 | 27.3 | 22.0 | 47.7 | 68.7 | 41.4 | 57.8 |
+
+Key findings from the latest full run:
+
+- **Clustering:** K=2 — Cluster 0 = Gacha/Baraiderchala/Chalkpara; Cluster 1 = Mawna/Joydebpur.
+- **Hotspots:** CPQI vs complaint-rate correlation = **−0.988**.
+  - C3 (benchmark): Gacha-1 F4, F3, Baraiderchala F2
+  - C2 (action needed): Chalkpara F1, Mawna F5, Joydebpur-7 F5
+- **Event study:** 850 outage, 411 voltage-violation, 240 PF-collapse events detected.
 
 ---
 
@@ -263,8 +311,8 @@ The PDF's *"Mawna vs Kudda"* comparison is implemented as **Mawna F5** vs the
 
 | File | Description |
 |---|---|
-| `Fig_01_CPQI_TimeSeries.png` | Monthly CPQI time-series, all feeders |
-| `Fig_02_Feeder_CPQI_Ranking.png` | Feeder CPQI ranking bar chart |
+| `Fig_01_CPQI_TimeSeries.png` | Daily CPQI time-series with outage event markers |
+| `Fig_02_Feeder_CPQI_Ranking.png` | Feeder CPQI ranking bar chart (Equal Weight) |
 | `Fig_03_PCA_without_complaints.png` | PCA of feeders (stability-only features) |
 | `Fig_04_PCA_with_complaints.png` | PCA of feeders (incl. complaint features) |
 | `Fig_05_tSNE.png` | t-SNE of feeder feature space |
@@ -386,7 +434,7 @@ All ~52,800 complaints. *Embeddings* use numeric + one-hot structured features;
 | File | Description |
 |---|---|
 | `Table_10C20_Hotspot_Classification.csv` | C1–C4 hotspot classification |
-| `Table_10C21_Exceptional_Feeders.csv` | Exceptional feeders |
+| `Table_10C21_Exceptional_Feeders.csv` | C1/C4 exceptional feeders (empty if none qualify) |
 | `Table_10C22_Final_Validation_Evidence.csv` | Final validation evidence |
 
 ### Complaint embeddings & NLP — `s7_complaint_nlp.py` (Table C1–C5)
@@ -403,6 +451,10 @@ All ~52,800 complaints. *Embeddings* use numeric + one-hot structured features;
 
 ## Notes & caveats
 
+- **`Table_10C21_Exceptional_Feeders.csv` may be header-only.** It lists feeders
+  in quadrants C1 (good PQ / high complaint) or C4 (poor PQ / low complaint). With
+  the current V3 scores all six feeders fall in C2 or C3, so the table is empty
+  by design — not a pipeline error.
 - **Bangla text** in the NLP figures is rendered with the system **Bangla MN**
   font, auto-detected in `common.py` (falls back to Kohinoor Bangla / Noto Sans
   Bengali). Without a Bengali font, Bangla shows as boxes (□□).
@@ -410,11 +462,9 @@ All ~52,800 complaints. *Embeddings* use numeric + one-hot structured features;
   Fault Type/Subcategory) generate every complaint description. The NLP section
   therefore maps *templates* rather than producing a degenerate per-row text map.
 - **UMAP / numba.** `umap-learn` depends on `numba` JIT, which deadlocks /
-  SIGBUS-crashes on some filesystems (numba cannot build a cache locator for a
-  package on the mounted volume). The pipeline defaults to **Spectral Embedding
-  / Laplacian Eigenmaps** — numba-free, and the conceptual backbone of UMAP — as
-  a UMAP-style map. Set `USE_UMAP=1` (and `pip install umap-learn`) to use the
-  real thing where supported.
+  SIGBUS-crashes on some filesystems. The pipeline defaults to **Spectral Embedding
+  / Laplacian Eigenmaps** as a UMAP-style map. Set `USE_UMAP=1` (and
+  `pip install umap-learn`) to use the real thing where supported.
 
 ## Data-quality notes
 
@@ -431,5 +481,17 @@ All ~52,800 complaints. *Embeddings* use numeric + one-hot structured features;
 2. Place the datasets (see **Dataset setup**) or export `POWER_LOGGER_DIR` / `COMPLAINT_DIR`.
 3. `python -m venv .venv && source .venv/bin/activate`
 4. `pip install -r requirements.txt`
-5. `python src/run_all.py`
-6. Inspect `output/figures/` (84 PNGs) and `output/tables/` (44 CSVs).
+5. `python src/run_all.py --rebuild`
+6. Confirm: `output/figures/` has **84 PNGs**, `output/tables/` has **44 CSVs**.
+7. Spot-check `output/base/feeder_features.csv` for both composite columns:
+   `Composite_Indicator_Percent` and `Composite_Indicator_Percent_Stability_Dominant`.
+
+## Git ignore policy
+
+Large inputs and rebuildable caches are excluded (see `.gitignore`):
+
+- `Power Logger Data/`, `Only Complaint/`, `*.zip`
+- `output/base/`, `output/.mplcache/`, `output/.numba_cache/`
+
+Committed to the repo: all Python source, `docs/`, and rendered `output/figures/` +
+`output/tables/` (84 + 44 files).
